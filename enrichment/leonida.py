@@ -1,19 +1,12 @@
-"""Enrichment layer: translate raw GTA 6 save values into human-readable facets.
+"""Enrichment adapter: SQLite-backed lookups that turn raw save values and IDs
+into human-readable names.
 
-Backed by the local LeonidaPedia SQLite (build 1.0.2.1), which is derived from
-the game files. Read-only. This module needs NO save file — it's the lookup half
-of the build, ready for when a decrypted save exists (see docs/BUILD-PLAN.md).
+This module is the one place that needs the LeonidaPedia SQLite (build 1.0.2.1).
+Pure tier/profile/formatting logic and the PlaystyleProfile seam type live in
+`playstyle` (no DB); save-format knowledge lives in `savefile`. Run the demo with:
 
-Usage:
-    from enrichment.leonida import Leonida
-    lp = Leonida()                      # auto-finds gta6-leonidapedia-sqlite/gta6.sqlite
-    lp.tier_label(3)                    # -> "Hot Together"
-    lp.label_text("8122f868")           # -> "Hot Together"
-    lp.outfit("0x0008A1AE")             # -> {"name": "...", "category": "..."}
-    lp.relationship_stats()             # -> the Jason & Lucia stat group
-    lp.export_bundle("card-data.json")  # tiny static bundle for a future card
-
-Run `python3 enrichment/leonida.py` for a demo, or `... export out.json`.
+    python3 -m enrichment.leonida             # demo
+    python3 -m enrichment.leonida export out.json
 """
 from __future__ import annotations
 
@@ -23,69 +16,25 @@ import sqlite3
 import sys
 from pathlib import Path
 
-# Relationship tiers, low -> high. Confirmed from the `strings` table (en-US).
-# The save stores the displayed tier DIRECTLY as relationshipLevel (1..4), so the
-# tier needs NO threshold calibration — use tier_from_level(). The raw score/cap
-# give finer "progress" detail if wanted.
-TIERS = ["Running on Empty", "Partners in Crime", "Crazy in Love", "Hot Together"]
-SCORE_THRESHOLDS: list[int] | None = None  # optional; not needed for the tier
-
-# Save field hashes, confirmed from NotHGM/save-garage engine/player.py.
-# Under the CHAR section; these are what the Phase-1 parser reads.
-SAVE_KEYS = {
-    "section_char": "0x22a87829",
-    "section_looks": "0x9653b39d",
-    "relationship_value": "0xab1347a3",      # raw score (~52..100 in real saves)
-    "relationship_cap": "0x41319109",         # relationshipScriptCap (69 early, 100 later)
-    "relationship_lower_cap": "0xe32a3fbf",   # relationshipScriptLowerCap (22 early, 0 later)
-    "relationship_level": "0x650b110b",       # relationshipLevel 1..4  <- the displayed tier
-    "relationship_disabled": "0xa166f47a",
-    "relationship_locked": "0x5a51aa09",
-    "profile_score": "0x177caa16",            # per-character criminal profile score (float)
-    "profile_level": "0x5a5b3473",            # criminal profile breaking-point level 0..3
-}
-
-# Criminal profile tiers (the "Crime Reputation" facet), from engine/player.py.
-# level 3 => Irredeemable regardless of score; level 0 => decided by the score.
-PROFILE_TIERS = ["Professional", "Hardened", "Violent", "Psycho", "Irredeemable"]
-
-# The Jason & Lucia stat IDs most worth surfacing (the relationship-flavored ones).
-# `relationship_stats()` returns the full, live group from the DB; this is just the
-# curated shortlist for a default card.
-RELATIONSHIP_STAT_HIGHLIGHTS = [
-    "Time Played Together",
-    "Time Holding Hands",
-    "Robberies Together",
-    "Gang Operations Hit Together",
-    "Story Completion",
-]
+from . import playstyle
 
 _DEFAULT_DB = "gta6-leonidapedia-sqlite/gta6.sqlite"
 
 
 def _project_root() -> Path:
-    # enrichment/leonida.py -> project root is one level up.
     return Path(__file__).resolve().parent.parent
 
 
-def _hex_forms(value) -> list[str]:
-    """Candidate string forms of a hash/id, since tables differ in style
-    (clothing uses '0x0008A1AE' upper; strings.label_hash uses '059a5169' lower)."""
+def _canon(value, style: str) -> str:
+    """Canonical hash form for one table's column. The game/DB store the same
+    hash in different styles: `strings.label_hash` is lowercase 8-hex ('059a5169');
+    `clothing.item`/`model` are '0x'+UPPER ('0x0008A1AE'). Normalise once, query once."""
     if isinstance(value, int):
-        h = f"{value:08x}"
-        raw = h
+        raw = f"{value:08x}"
     else:
-        raw = str(value).strip()
-        low = raw.lower()
-        raw = low[2:] if low.startswith("0x") else low
-        raw = raw.lstrip("#")
-    forms = {
-        value if isinstance(value, str) else str(value),
-        raw, raw.upper(),
-        f"0x{raw}", f"0x{raw.upper()}",
-        raw.zfill(8), f"0x{raw.zfill(8).upper()}",
-    }
-    return [f for f in forms if f]
+        s = str(value).strip().lower().lstrip("#")
+        raw = (s[2:] if s.startswith("0x") else s).zfill(8)
+    return "0x" + raw.upper() if style == "clothing" else raw
 
 
 class Leonida:
@@ -96,8 +45,7 @@ class Leonida:
                 f"LeonidaPedia SQLite not found at {path}. Set GTA6_SQLITE or pass db_path."
             )
         self.path = path
-        # Read-only; we never mutate the (large, leaked-derived) DB.
-        self._con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        self._con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)  # read-only
         self._con.row_factory = sqlite3.Row
 
     def close(self) -> None:
@@ -113,65 +61,32 @@ class Leonida:
         return list(self._con.execute(sql, params))
 
     def _one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
-        cur = self._con.execute(sql, params)
-        return cur.fetchone()
-
-    # --- Relationship tier -------------------------------------------------
-    def tier_label(self, index: int) -> str | None:
-        """Tier by 0-based index (0 = Running on Empty .. 3 = Hot Together)."""
-        return TIERS[index] if 0 <= index < len(TIERS) else None
-
-    def tier_from_level(self, level: int) -> str | None:
-        """Tier from the save's stored `relationshipLevel` (1..4). The preferred
-        path — the game stores the displayed tier directly, no thresholds needed."""
-        if isinstance(level, int) and 1 <= level <= len(TIERS):
-            return TIERS[level - 1]
-        return None
-
-    def tier_from_score(self, score: int) -> str | None:
-        """Optional: derive a tier from the raw score. Normally unnecessary — the
-        save stores the level directly (use tier_from_level). Only useful if you
-        want a tier when the level is missing and SCORE_THRESHOLDS is set."""
-        if SCORE_THRESHOLDS is None:
-            return None
-        return self.tier_label(sum(1 for t in SCORE_THRESHOLDS if score >= t))
-
-    def profile_tier_from_level(self, level: int) -> str | None:
-        """Crime-reputation tier from a character's criminal-profile breaking-point
-        level (0..3). Level 3 == Irredeemable; lower levels map by index."""
-        if isinstance(level, int) and 0 <= level < len(PROFILE_TIERS):
-            return PROFILE_TIERS[level]
-        return None
+        return self._con.execute(sql, params).fetchone()
 
     # --- Text / label resolution ------------------------------------------
     def label_text(self, label_hash, language: str = "en-US") -> str | None:
         """Resolve a GTA 6 label hash (as stored in the save) to display text.
 
         NOTE: `strings` is ~7.5M rows and label_hash is unindexed, so a single
-        lookup scans. For many lookups, prefetch with label_map().
-        """
-        for form in _hex_forms(label_hash):
-            row = self._one(
-                "SELECT text FROM strings WHERE label_hash=? AND language=? LIMIT 1",
-                (form, language),
-            )
-            if row:
-                return row["text"]
-        return None
+        lookup scans. For many lookups, prefetch with label_map()."""
+        row = self._one(
+            "SELECT text FROM strings WHERE label_hash=? AND language=? LIMIT 1",
+            (_canon(label_hash, "strings"), language),
+        )
+        return row["text"] if row else None
 
     def label_map(self, label_hashes, language: str = "en-US") -> dict[str, str]:
-        """Resolve many label hashes in one scan (far cheaper than N lookups)."""
-        wanted: dict[str, set] = {}
-        for h in label_hashes:
-            wanted[str(h)] = set(_hex_forms(h))
+        """Resolve many label hashes in one scan (far cheaper than N lookups).
+        Keyed by the caller's original hash values."""
+        wanted = {str(h): _canon(h, "strings") for h in label_hashes}
+        by_canon = {c: k for k, c in wanted.items()}
         out: dict[str, str] = {}
         for row in self._con.execute(
             "SELECT label_hash, text FROM strings WHERE language=?", (language,)
         ):
-            lh = row["label_hash"]
-            for key, forms in wanted.items():
-                if key not in out and lh in forms:
-                    out[key] = row["text"]
+            key = by_canon.get(row["label_hash"])
+            if key is not None and key not in out:
+                out[key] = row["text"]
             if len(out) == len(wanted):
                 break
         return out
@@ -180,16 +95,16 @@ class Leonida:
     def outfit(self, item_or_id, language: str = "en-US") -> dict | None:
         """Look up a clothing item by its id/item/model hash."""
         name_col = "name" if language == "en-US" else f'"names.{language.split("-")[0]}"'
-        for form in _hex_forms(item_or_id):
-            row = self._one(
-                f'SELECT item, {name_col} AS name, category_name, price '
-                "FROM clothing WHERE item=? OR id=? OR model=? LIMIT 1",
-                (form, form, form),
-            )
-            if row:
-                return {"item": row["item"], "name": row["name"],
-                        "category": row["category_name"], "price": row["price"]}
-        return None
+        form = _canon(item_or_id, "clothing")
+        row = self._one(
+            f'SELECT item, {name_col} AS name, category_name, price '
+            "FROM clothing WHERE item=? OR id=? OR model=? LIMIT 1",
+            (form, form, form),
+        )
+        if not row:
+            return None
+        return {"item": row["item"], "name": row["name"],
+                "category": row["category_name"], "price": row["price"]}
 
     def mission(self, key_or_title: str) -> dict | None:
         row = self._one(
@@ -242,39 +157,19 @@ class Leonida:
             )
         ]
 
-    # --- Display formatting for common units -------------------------------
-    @staticmethod
-    def format_ms(ms: int) -> str:
-        s = int(ms) // 1000
-        h, rem = divmod(s, 3600)
-        m, _ = divmod(rem, 60)
-        if h >= 24:
-            d, h = divmod(h, 24)
-            return f"{d}d {h}h"
-        return f"{h}h {m}m" if h else f"{m}m"
-
-    @staticmethod
-    def format_distance_m(m: float) -> str:
-        return f"{m/1000:.1f} km"
-
     # --- Export ------------------------------------------------------------
     def export_bundle(self, out_path: str | os.PathLike) -> dict:
-        """Write a tiny static JSON bundle a card can ship with (no 1.6 GB DB).
-
-        Per-save, outfit/mission names are looked up on demand from the DB —
-        only the static scaffolding (tiers, stat defs, tier label map) is exported.
-        """
-        # label hashes for the four tiers, for matching save values directly.
+        """Write a tiny static JSON bundle a card can ship with (no 1.6 GB DB)."""
         tier_hashes = {
             tier: [r["label_hash"] for r in self._rows(
                 "SELECT DISTINCT label_hash FROM strings WHERE language='en-US' AND text=?",
                 (tier,))]
-            for tier in TIERS
+            for tier in playstyle.TIERS
         }
         bundle = {
             "source": "LeonidaPedia SQLite, GTA 6 build 1.0.2.1 (fan-extracted)",
-            "tiers": TIERS,
-            "score_thresholds": SCORE_THRESHOLDS,
+            "tiers": playstyle.TIERS,
+            "score_thresholds": playstyle.SCORE_THRESHOLDS,
             "tier_label_hashes": tier_hashes,
             "relationship_stats": self.relationship_stats(),
         }
@@ -285,20 +180,16 @@ class Leonida:
 def _demo() -> None:
     lp = Leonida()
     print(f"DB: {lp.path}\n")
-    print("Tiers (low->high):", " -> ".join(TIERS))
-    print("tier_label(3):    ", lp.tier_label(3))
-    print("tier_from_score(42):", lp.tier_from_score(42), "(uncalibrated until Phase 2)")
+    print("Tiers (low->high):", " -> ".join(playstyle.TIERS))
+    print("tier_from_level(4):", playstyle.tier_from_level(4), "(pure — no DB)")
     print("label_text('8122f868'):", lp.label_text("8122f868"))
     print("outfit('0x0008A1AE'):", lp.outfit("0x0008A1AE"))
     print("mission('INT_PROLO'):", lp.mission("INT_PROLO"))
-    print("character('Lucia'):", (lp.character("Lucia") or {}).get("name") or "(not found by that key)")
+    print("character('Lucia'):", (lp.character("Lucia") or {}).get("name"))
     print("catalog_item('robberies','robberies_liquor_stores'):",
           (lp.catalog_item("robberies", "robberies_liquor_stores") or {}).get("name"))
-    print("\nRelationship stat group (first 6):")
-    for s in lp.relationship_stats()[:6]:
-        print(f"  - {s['name']:24} stat_id={s['stat_id']} item={s['stat_item'] or '-'} unit={s['unit'] or '-'}")
-    print(f"  ... ({len(lp.relationship_stats())} stats total)")
-    print("\nformat_ms(5400000):", lp.format_ms(5400000))
+    print("\nRelationship stat group:", len(lp.relationship_stats()), "stats")
+    print("format_ms(5400000):", playstyle.format_ms(5400000), "(pure — no DB)")
     lp.close()
 
 

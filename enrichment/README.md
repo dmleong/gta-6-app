@@ -1,28 +1,28 @@
 # enrichment/
 
-The translation layer: turns raw GTA 6 save values into human-readable facets for the Relationship Card. Built against the local LeonidaPedia SQLite (build 1.0.2.1); needs **no save file**.
+Turns a decrypted GTA 6 save into a named, human-readable playstyle. Three modules, split by what they depend on:
+
+| Module | Depends on | Role |
+|---|---|---|
+| `playstyle.py` | nothing (pure) | tiers, profiles, formatting, and the **`PlaystyleProfile`** seam type |
+| `savefile.py` | `playstyle` | owns save-format knowledge (`SAVE_KEYS`) → `read_profile()` → `PlaystyleProfile` |
+| `leonida.py` | SQLite DB | name lookups (labels, outfits, missions, characters, stats) |
+
+The seam is `PlaystyleProfile`: `savefile` produces it from raw save values; `leonida` adds names; the card renders it. Only `leonida` needs the 1.6 GB database — the pure logic and the save-reading extract test with zero setup.
 
 ## Run
 
 ```bash
-python3 enrichment/leonida.py            # demo of every lookup
-python3 enrichment/leonida.py export card-data.json   # tiny static bundle for a card
+python3 -m enrichment.leonida                 # demo (uses the DB)
+python3 -m enrichment.leonida export out.json # tiny static bundle for a card
+python3 -m unittest discover -s tests -t .    # tests — no DB, no save needed
 ```
 
-The DB is found automatically at `gta6-leonidapedia-sqlite/gta6.sqlite`, or set `GTA6_SQLITE=/path/to/gta6.sqlite`.
-
-## What it provides
-
-- `tier_label(i)` — tier by index (`Running on Empty` → `Hot Together`)
-- `tier_from_score(score)` — **uncalibrated**; needs `SCORE_THRESHOLDS` from Phase-2 save-diffing
-- `label_text(hash)` / `label_map([hashes])` — resolve save label-hashes to text (`label_map` for batches, one scan)
-- `outfit(id)`, `mission(key)`, `character(name)`, `catalog_item(table, id)` — name lookups
-- `relationship_stats()` — the "Jason & Lucia" stat group (what to read from the save + how to label/format it)
-- `format_ms`, `format_distance_m` — display helpers for the game's units
+The DB is found at `gta6-leonidapedia-sqlite/gta6.sqlite`, or set `GTA6_SQLITE=/path/to/gta6.sqlite`.
 
 ## Notes
 
-- **Read-only.** Never mutates the DB.
+- **`leonida` is read-only** over the DB and never mutates it.
 - **Footprint:** single lookups / the small `card-data.json` export — not the 485 MB DB or 72 GB media.
-- **Provenance:** data is fan-extracted from the leaked build 1.0.2.1. Fine for a personal toy; noted for the record.
-- The one open calibration (`SCORE_THRESHOLDS`) is the only thing blocking `tier_from_score`, and it's a Phase-2 (save-diff) task.
+- Open calibrations (both pure, in `playstyle`): relationship-score bands (`SCORE_THRESHOLDS`) and criminal-profile level-0 score bands — neither is needed for the tier, since the save stores `relationshipLevel` directly.
+- `savefile.read_profile()` is the Phase-1 "extract" half; the decode pipeline (JSAV → AES-256-CTR → LZ4 → JSON) still lands there.
