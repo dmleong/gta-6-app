@@ -5,10 +5,27 @@ NotHGM/save-garage (tests/test_relationship_force.py) and checks that read_profi
 extracts the relationship and per-character criminal profile. This is the "extract
 half" of the Phase-1 parser, testable before any real save exists.
 """
+import json
+import struct
 import unittest
 
 from enrichment import savefile as sf
 from enrichment.savefile import SAVE_KEYS as K, joaat
+
+
+def _jsav(sections: dict[int, bytes]) -> bytes:
+    """Build a JSAV container from {section_hash_int: payload_bytes}, mirroring the
+    game's layout (header + section table + payloads)."""
+    items = list(sections.items())
+    head = bytearray(b"JSAV" + struct.pack("<III", 3, len(items), 0) + b"\0" * (20 * len(items)))
+    entries = []
+    for h, payload in items:
+        entries.append((h, 1, 0, len(head), len(payload)))
+        head += payload
+    out = bytearray(head)
+    for i, e in enumerate(entries):
+        struct.pack_into("<IIIII", out, 16 + 20 * i, *e)
+    return bytes(out)
 
 
 def _char_section(value=85, cap=100, low=0, level=3, locked=True, disabled=False,
@@ -61,6 +78,26 @@ class ReadProfileTests(unittest.TestCase):
         # sanity: same input -> same hash, and the two names differ
         self.assertEqual(joaat("lucia"), joaat("lucia"))
         self.assertNotEqual(joaat("lucia"), joaat("jason"))
+
+
+class ContainerDecodeTests(unittest.TestCase):
+    def test_decode_container_then_read_save_end_to_end(self):
+        payload = json.dumps(_char_section(level=4, locked=False)).encode()
+        data = _jsav({int(K["section_char"], 16): payload})
+        sections = sf.decode_container(data)
+        self.assertIn(K["section_char"], sections)  # "0x22a87829"
+        profile = sf.read_save(data)
+        self.assertEqual(profile.relationship.tier, "Hot Together")  # level 4
+        self.assertEqual(profile.relationship.locked, False)
+
+    def test_read_save_rejects_non_jsav(self):
+        with self.assertRaises(ValueError):
+            sf.read_save(b"ASAV\x00\x00still encrypted")
+
+    def test_non_json_section_kept_as_bytes(self):
+        data = _jsav({int(K["section_char"], 16): b"\x00\x01\x02 not json"})
+        sections = sf.decode_container(data)
+        self.assertIsInstance(sections[K["section_char"]], (bytes, bytearray))
 
 
 if __name__ == "__main__":

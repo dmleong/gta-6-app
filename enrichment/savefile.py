@@ -1,12 +1,22 @@
 """Save-reading module — the single owner of GTA 6 save-format knowledge.
 
-Owns the field hashes (SAVE_KEYS) and extracts a PlaystyleProfile from a decrypted
-save. The decode pipeline (JSAV -> AES-256-CTR -> LZ4 -> JSON) will land here in
-Phase 1 (see docs/BUILD-PLAN.md); for now read_profile() consumes already-parsed
-save JSON. Field hashes confirmed from NotHGM/save-garage engine/player.py (build
-1.0.2.1). Nothing else in the codebase needs to know the save's shape.
+Owns the field hashes (SAVE_KEYS), decodes the JSAV container, and extracts a
+PlaystyleProfile. Two entry points:
+  - read_save(bytes)   : decrypted save bytes -> PlaystyleProfile
+  - read_profile(json) : already-parsed CHAR-section JSON -> PlaystyleProfile
+
+The crypto layers (the PS5 per-console encryption, then the game's white-box
+AES-256-CTR + LZ4) sit *outside* the JSAV container and are removed upstream by
+Save Garage / GarlicSaves — they need the console key and the game's white-box
+key, which this project deliberately does not vendor. decode_container therefore
+expects bytes that already begin with b'JSAV'. Field hashes and the container
+layout are confirmed from NotHGM/save-garage (build 1.0.2.1). Nothing else in the
+codebase needs to know the save's shape.
 """
 from __future__ import annotations
+
+import json
+import struct
 
 from .playstyle import (
     CriminalProfile,
@@ -117,3 +127,46 @@ def read_profile(char_section: dict) -> PlaystyleProfile:
             ))
 
     return PlaystyleProfile(relationship=rel, profiles=profiles)
+
+
+# --- Container decode (the structural layer, post-crypto) ------------------
+#
+# A decrypted save is a JSAV container: a 16-byte header (b'JSAV' + <III version,
+# section_count, flags>), a section table (<IIIII hash, type, flags, offset,
+# length> per section), then the section payloads — each UTF-8 JSON. The AES/LZ4
+# and console layers are removed upstream (see module docstring).
+
+_MAGIC = b"JSAV"
+
+
+def decode_container(data: bytes) -> dict[str, object]:
+    """Parse a decrypted JSAV container into {section_hash: parsed_json}.
+
+    Section hashes are formatted '0x%08x' (matching SAVE_KEYS). A section whose
+    payload isn't JSON is returned as raw bytes. Raises ValueError if the bytes
+    aren't a JSAV container — e.g. still AES/LZ4- or console-encrypted, which must
+    be decrypted upstream first (Save Garage / GarlicSaves)."""
+    if data[:4] != _MAGIC:
+        raise ValueError(
+            f"not a JSAV container (starts with {bytes(data[:4])!r}); remove the "
+            "AES-256-CTR + LZ4 / console layer first (Save Garage / GarlicSaves)."
+        )
+    _version, count, _flags = struct.unpack_from("<III", data, 4)
+    sections: dict[str, object] = {}
+    for i in range(count):
+        h, _type, _f, offset, length = struct.unpack_from("<IIIII", data, 16 + 20 * i)
+        payload = data[offset:offset + length]
+        key = f"0x{h:08x}"
+        try:
+            sections[key] = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            sections[key] = payload
+    return sections
+
+
+def read_save(data: bytes) -> PlaystyleProfile:
+    """Decrypted save bytes -> PlaystyleProfile: decode the JSAV container, find
+    the CHAR section, extract via read_profile. (Crypto layers removed upstream.)"""
+    sections = decode_container(data)
+    char = sections.get(SAVE_KEYS["section_char"])
+    return read_profile(char if isinstance(char, dict) else {})

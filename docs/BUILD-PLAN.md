@@ -34,14 +34,17 @@ Steps (download-only):
 
 ## Phase 1 — Parse a save to JSON
 
-Turn the blob into readable structure. The format is already community-documented — use it as a reference, don't rediscover from scratch.
+**Status: structural decode built** in `enrichment/savefile.py` and tested (round-trip, no real save):
+- `decode_container(bytes) → {section_hash: json}` — parses the JSAV container (header + section table + JSON payloads).
+- `read_save(bytes) → PlaystyleProfile` — decode + find CHAR section + `read_profile`.
 
-- Pipeline: **JSAV container → strip/verify header (Jenkins hashes) → AES-256-CTR decrypt → LZ4 decompress → JSON** (player / story / settings containers).
-- Reference: Ethan Aldrich's writeup (`ethanaldrich.org/blog/gta6-save-format`) and `github.com/0x000NULL/gta6-save-editor` (`FORMAT.txt` / schema).
-- Suggested stack (not locked): **JS/TS** — the reference tooling is JS, signing was reimplemented in JS, and it lets the Phase 4 card be a web page with no second language. Pick whatever's fun.
-- Don't worry about re-signing/writing saves — this tool is **read-only**; we only parse.
+The crypto layers sit **outside** the JSAV container and are handled **upstream**, not by us:
+- the **PS5 per-console** layer → GarlicSaves (needs the console key; unavoidably external);
+- the game's **white-box AES-256-CTR + LZ4** → Save Garage / GarlicSaves (needs the game's extracted key).
 
-**Milestone:** pretty-print the full story JSON from my save.
+**Deliberately not vendored:** the white-box key. A fully self-contained decoder would mean embedding it; for a for-fun tool we lean on Save Garage for crypto and own the structural layer. `read_save` expects bytes already starting with `b'JSAV'`. Reference: Ethan Aldrich's writeup and `0x000NULL/gta6-save-editor`.
+
+**Milestone:** ✅ a decrypted save's JSAV → `PlaystyleProfile` (tested); real-save verification waits on Phase 0.
 
 ## Phase 2 — Find the relationship field (save-diffing)
 
