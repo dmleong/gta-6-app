@@ -1,0 +1,14 @@
+# Large, leaked-build-derived game data — never commit (1.6 GB; provenance)
+gta6-leonidapedia-sqlite/
+*.sqlite
+
+# Generated export — reproducible via: python3 enrichment/leonida.py export card-data.json
+card-data.json
+
+# Local tooling / editor scaffolding (not part of the project)
+.claude/
+.superpowers/
+
+# Python
+__pycache__/
+*.pyc
