@@ -2,8 +2,9 @@
 gta6-leonidapedia-sqlite/
 *.sqlite
 
-# Generated export — reproducible via: python3 enrichment/leonida.py export card-data.json
+# Generated outputs — reproducible
 card-data.json
+card.html
 
 # Local tooling / editor scaffolding (not part of the project)
 .claude/
