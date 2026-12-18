@@ -79,12 +79,15 @@ Iterate the same diff technique for the other facets; lean on the wiki to decode
 
 ## Phase 4 — Render the Relationship Card
 
-Only now make it pretty.
+**Status: minimal card built** in `card/` (`python3 -m card [out.html]`).
 
-- Minimal first: a static page (or CLI output) that lays out the profile.
-- Then iterate on design/shareability — a link I can send to friends.
+- `render_html(profile, stat_rows=None)` — **pure** (no DB, no save): `PlaystyleProfile` → self-contained HTML card (GTA/Vice neon; Lucia orchid, Jason lagoon; tier headline + pips + value/cap meter + locked/disabled flag + per-character crime-rep + stat chips).
+- `build_card(profile, lp=None)` — resolves stat names/units from a `Leonida` adapter when supplied; `lp=None` renders relationship + profiles only.
+- `sample_profile()` — a demo profile so the card previews with no save.
 
-**Milestone:** a shareable card generated from my real save.
+Verified: `save bytes → read_save → render_html` end-to-end on a synthetic save; 5 pure card tests (no DB, no save). Design polish (the `frontend-design` pass, a real shareable link) stays deferred — minimal first, per the plan.
+
+**Milestone:** ✅ a card renders from a `PlaystyleProfile`; generating from *my real save* waits on Phase 0.
 
 ## Known facts (from local `gta6-leonidapedia-sqlite/gta6.sqlite`, build 1.0.2.1)
 
