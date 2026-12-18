@@ -11,7 +11,7 @@ The shareable artifact the tool produces — a rendering of the builder's Playst
 _Avoid_: badge, report
 
 **Playstyle Profile**:
-The set of facets describing how a player played the GTA 6 single-player story, read from their save.
+The structured artifact at the **seam** between save-reading and the enrichment/card: the facets describing how a player played the GTA 6 single-player story (relationship, criminal profiles, stats), with values resolved to tiers but names not yet looked up. Produced by the save-reading module (`enrichment/savefile.py`), consumed by enrichment (`enrichment/leonida.py`) and the card.
 _Avoid_: score, rating, ranking
 
 **Relationship Status**:
