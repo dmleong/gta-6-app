@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "leonidapedia": {
+      "type": "http",
+      "url": "https://leonidapedia.wiki/mcp"
+    }
+  }
+}
